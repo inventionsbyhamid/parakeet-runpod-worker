@@ -165,8 +165,12 @@ cost per job ≈ executionTime_s × price_per_s
 ```
 
 `executionTime` (in ms) is in every `/status` response, and the job's own `timings` split it into download, decode and
-transcribe. For example, at $0.00032/s, a job that runs for 40 s costs about $0.0128. Look up your tier's current
-per-second price in the RunPod console.
+transcribe. For example, at $0.00032/s, a job that runs for 40 s costs about $0.0128.
+
+RunPod's listed serverless prices in December 2026 were $0.00016/s for 16 GB (A4000, A4500, RTX 4000), $0.00019/s for 24 GB
+(L4, A5000, 3090) and $0.00031/s for 24 GB PRO (4090). Parakeet 0.6B fits easily on the cheapest tier. Check the console
+for current prices, then measure `realtime_factor` on each tier you consider: a faster GPU is cheaper only if it is
+faster by more than its price ratio.
 
 ## Local test
 
