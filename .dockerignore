@@ -1,0 +1,8 @@
+*
+!models.json
+!scripts/fetch_models.py
+!pyproject.toml
+!uv.lock
+!handler.py
+!parakeet_worker/
+parakeet_worker/__pycache__

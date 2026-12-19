@@ -1,0 +1,110 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  # gettysburg.wav from runpod-workers/sample-inputs (MIT), pinned by commit and sha256
+  SAMPLE_URL: https://raw.githubusercontent.com/runpod-workers/sample-inputs/cd21c32e5db4a3c2e323318266b15ecdbc5eb29a/audio/gettysburg.wav
+  SAMPLE_SHA256: 36e162d9a4f146b780dc7eaeb6fecfee713f03e6a0312c9b3a3c3476edc37bf1
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.26"
+      - name: Lock file is up to date
+        run: uv lock --check
+      - name: Ruff
+        run: |
+          uvx ruff@0.17.8 check .
+          uvx ruff@0.17.8 format --check --diff .
+      - name: Dockerfile lint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: Dockerfile
+          ignore: DL3008
+
+  image:
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space (the image is ~9 GB)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/local/.ghcup /usr/share/swift
+          sudo docker image prune --all --force
+          df -h /
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,format=long
+
+      - name: Build (BuildKit, local docker store)
+        run: |
+          DOCKER_BUILDKIT=1 docker build --platform linux/amd64 \
+            --label org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }} \
+            --label org.opencontainers.image.revision=${{ github.sha }} \
+            -t worker:ci .
+          docker image ls worker:ci
+          df -h /
+
+      - name: CUDA libraries resolve
+        run: |
+          docker run --rm --network none --entrypoint sh worker:ci -c '
+            lib=$(python -c "import onnxruntime, os; print(os.path.join(os.path.dirname(onnxruntime.__file__), \"capi\", \"libonnxruntime_providers_cuda.so\"))")
+            ldd "$lib" | grep -v "libcuda.so" | tee /tmp/ldd.txt
+            if grep -q "not found" /tmp/ldd.txt; then echo "missing CUDA libraries"; exit 1; fi
+            python -c "import onnxruntime as o; print(o.__version__, o.get_available_providers())"
+            ffmpeg -hide_banner -version | head -1
+            id -u'
+
+      - name: End-to-end (CPU, no network, non-root)
+        run: |
+          mkdir -p sample
+          curl -fsSL "$SAMPLE_URL" -o sample/gettysburg.wav
+          echo "$SAMPLE_SHA256  sample/gettysburg.wav" | sha256sum -c -
+          docker run --rm --network none -e DEVICE=cpu -e PRELOAD_MODELS= \
+            -v "$PWD/tests:/tests:ro" -v "$PWD/sample:/sample:ro" \
+            worker:ci python /tests/e2e.py /sample/gettysburg.wav
+
+      - name: Push to GHCR
+        if: github.event_name != 'pull_request'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          while read -r tag; do
+            [ -n "$tag" ] || continue
+            docker tag worker:ci "$tag"
+            docker push "$tag"
+          done <<< "${{ steps.meta.outputs.tags }}"
+          docker image inspect --format '{{index .RepoDigests 0}}' "${IMAGE}:sha-${{ github.sha }}" | tee digest.txt
+          echo "### Image" >> "$GITHUB_STEP_SUMMARY"
+          echo '`'"$(cat digest.txt)"'`' >> "$GITHUB_STEP_SUMMARY"

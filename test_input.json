@@ -1,0 +1,7 @@
+{
+  "input": {
+    "audio_url": "https://raw.githubusercontent.com/runpod-workers/sample-inputs/cd21c32e5db4a3c2e323318266b15ecdbc5eb29a/audio/gettysburg.wav",
+    "model": "parakeet-tdt-0.6b-v2",
+    "word_timestamps": true
+  }
+}

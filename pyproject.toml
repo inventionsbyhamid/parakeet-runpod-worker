@@ -1,0 +1,32 @@
+[project]
+name = "parakeet-runpod-worker"
+version = "1.0.0"
+description = "RunPod serverless worker: NVIDIA Parakeet TDT speech-to-text on GPU (onnx-asr + onnxruntime-gpu) with word timestamps"
+readme = "README.md"
+license = "MIT"
+requires-python = "==3.12.*"
+dependencies = [
+    "onnx-asr==0.12.0",
+    # 1.26.0 is the last onnxruntime-gpu on PyPI built for CUDA 12 (1.27+ needs CUDA 13 and an R580+ driver).
+    # The extras pull the CUDA 12 runtime, cuBLAS, cuFFT, cuRAND, NVRTC and cuDNN 9 as pip wheels.
+    "onnxruntime-gpu[cuda,cudnn]==1.26.0",
+    "numpy>=2,<3",
+    "requests>=2.32,<3",
+    "runpod==2.5.0",
+]
+
+[dependency-groups]
+dev = ["ruff==0.17.8"]
+
+[tool.uv]
+package = false
+# The image is linux/amd64; lock only for it (onnxruntime-gpu has no macOS wheels).
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "BLE"]
+ignore = ["S603", "S607", "S101"]
