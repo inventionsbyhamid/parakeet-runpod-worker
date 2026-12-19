@@ -38,7 +38,8 @@ jobs:
         uses: hadolint/hadolint-action@v3.1.0
         with:
           dockerfile: Dockerfile
-          ignore: DL3008
+          # DL3006 can't see through ARG: every image is pinned by tag and digest in the ARGs at the top.
+          ignore: DL3006
 
   image:
     needs: lint
