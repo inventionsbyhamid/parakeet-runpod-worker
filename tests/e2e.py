@@ -44,9 +44,12 @@ def check(model: str, sample: Path) -> None:
         assert a["start_s"] <= b["start_s"], f"{model}: words out of order: {a} {b}"
     for w in words:
         assert 0 <= w["start_s"] < w["end_s"] <= duration + 0.5, f"{model}: bad word times {w}"
-    t = out["timings"]
-    for key in ("download_s", "decode_s", "transcribe_s", "total_s", "realtime_factor"):
+    assert out["model"] == f"nemo-{model}", f"{model}: model field {out['model']}"
+    assert out["vad"] and all(a < b for a, b in out["vad"]), f"{model}: bad vad segments {out['vad']}"
+    t = out["timing_s"]
+    for key in ("download", "decode", "transcribe", "total"):
         assert isinstance(t[key], (int, float)), f"{model}: timing {key} missing"
+    assert isinstance(out["realtime_factor"], (int, float)), f"{model}: realtime_factor missing"
     print(
         json.dumps(
             {
@@ -55,7 +58,9 @@ def check(model: str, sample: Path) -> None:
                 "text": out["text"],
                 "words": len(words),
                 "first_words": words[:3],
-                "timings": t,
+                "vad": out["vad"],
+                "timing_s": t,
+                "realtime_factor": out["realtime_factor"],
             },
             indent=1,
         )

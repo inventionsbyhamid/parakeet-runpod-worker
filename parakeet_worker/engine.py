@@ -1,8 +1,9 @@
 """Parakeet TDT through onnx-asr: models loaded once per worker, then VAD-segmented, word-timed transcription.
 
 The transcription call is the pipeline's: `model.with_vad(silero).with_timestamps().recognize(wav)` with onnx-asr's
-default VAD options. Silero cuts the audio into speech segments of at most 20 s that never overlap, so a 3 h file needs
-no more GPU memory than a short one, and no word is duplicated or dropped at a seam. Token timestamps are relative to
+default VAD options. Silero cuts the audio into speech segments of at most 20 s, in the pauses, so a 3 h file needs no
+more GPU memory than a short one. Only speech running past 20 s with no 100 ms pause is force-cut (padded by 30 ms each
+side), where a word can be cut or doubled, exactly as in the pipeline. Token timestamps are relative to
 their segment; `tokens_to_words` makes words with absolute times exactly as the pipeline does.
 """
 

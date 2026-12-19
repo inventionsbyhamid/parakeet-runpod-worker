@@ -88,6 +88,14 @@ jobs:
             ffmpeg -hide_banner -version | head -1
             id -u'
 
+      - name: Without a GPU, the default (DEVICE=cuda) worker refuses to start
+        run: |
+          if docker run --rm --network none worker:ci python -c "import handler" > guard.txt 2>&1; then
+            echo "the worker started on CPU while DEVICE=cuda"; cat guard.txt; exit 1
+          fi
+          tail -n 5 guard.txt
+          grep -q "not CUDA" guard.txt
+
       - name: End-to-end (CPU, no network, non-root)
         run: |
           mkdir -p sample

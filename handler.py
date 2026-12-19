@@ -33,7 +33,9 @@ logging.basicConfig(
 )
 log = logging.getLogger("parakeet")
 
-ALLOWED_KEYS = {"audio_url", "audio_base64", "model", "language", "word_timestamps"}
+# `timestamps` is an alias of `word_timestamps` (the input other Parakeet workers take); `source_id` is echoed back.
+ALLOWED_KEYS = {"audio_url", "audio_base64", "model", "language", "word_timestamps", "timestamps", "source_id"}
+MAX_SOURCE_ID = 200
 LANGUAGE_RE = re.compile(r"^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})?$")
 
 _boot = time.perf_counter()
@@ -61,15 +63,21 @@ def _parse(raw: Any) -> dict[str, Any]:
     language = raw.get("language")
     if language is not None and (not isinstance(language, str) or not LANGUAGE_RE.match(language)):
         raise WorkerError(E.INVALID_INPUT, "language must be a language code such as 'en' or 'pt-BR'")
-    word_timestamps = raw.get("word_timestamps", True)
-    if not isinstance(word_timestamps, bool):
+    flags = [raw[k] for k in ("word_timestamps", "timestamps") if raw.get(k) is not None]
+    if any(not isinstance(f, bool) for f in flags):
         raise WorkerError(E.INVALID_INPUT, "word_timestamps must be true or false")
+    if len(set(flags)) > 1:
+        raise WorkerError(E.INVALID_INPUT, "word_timestamps and timestamps disagree")
+    source_id = raw.get("source_id", "audio")
+    if not isinstance(source_id, str) or not source_id or len(source_id) > MAX_SOURCE_ID:
+        raise WorkerError(E.INVALID_INPUT, f"source_id must be a string of 1-{MAX_SOURCE_ID} characters")
     return {
+        "source_id": source_id,
         "url": raw.get("audio_url"),
         "b64": raw.get("audio_base64"),
         "model": MODEL_ALIASES[model],
         "language": language,
-        "word_timestamps": word_timestamps,
+        "word_timestamps": flags[0] if flags else True,
     }
 
 
@@ -104,34 +112,39 @@ def _run(job_input: Any) -> dict[str, Any]:
         t3 = time.perf_counter()
 
     transcribe_s = t3 - t2
-    timings = {
-        "download_s": round(t1 - t0, 3),
-        "decode_s": round(t2 - t1, 3),
-        "transcribe_s": round(transcribe_s, 3),
-        "model_load_s": round(model_load_s, 3),
-        "total_s": round(time.perf_counter() - t_start, 3),
-        # audio seconds handled per second of transcription (higher is faster)
-        "realtime_factor": round(duration / transcribe_s, 1) if transcribe_s > 0 and duration > 0 else None,
-        "cold_start": cold,
-        "worker_startup_s": STARTUP_S if cold else 0.0,
+    timings = {  # seconds
+        "download": round(t1 - t0, 3),
+        "decode": round(t2 - t1, 3),
+        "transcribe": round(transcribe_s, 3),
+        "model_load": round(model_load_s, 3),
+        "worker_startup": STARTUP_S if cold else 0.0,
+        "total": round(time.perf_counter() - t_start, 3),
     }
+    # audio seconds handled per second of transcription (higher is faster)
+    rtf = round(duration / transcribe_s, 1) if transcribe_s > 0 and duration > 0 else None
     log.info(
-        "done model=%s source=%s bytes=%d audio_s=%.1f words=%d timings=%s",
+        "done model=%s source=%s bytes=%d audio_s=%.1f words=%d rtf=%s cold=%s timing_s=%s",
         req["model"],
         source,
         size,
         duration,
         len(result.get("words", [])),
+        rtf,
+        cold,
         timings,
     )
+    # source_id, model, words and vad have the shape of the original pipeline's Transcript record.
     return {
-        "model": req["model"],
+        "source_id": req["source_id"],
+        "model": model.spec.onnx_asr_name,
         "model_revision": model.spec.revision,
         "language": req["language"] or model.spec.default_language,
         "duration_s": round(duration, 3),
         **result,
         "provider": model.provider,
-        "timings": timings,
+        "timing_s": timings,
+        "realtime_factor": rtf,
+        "cold_start": cold,
     }
 
 

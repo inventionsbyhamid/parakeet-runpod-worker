@@ -8,8 +8,10 @@ A [RunPod serverless](https://docs.runpod.io/serverless/overview) worker that tr
 - **Models:** both are baked into the image at pinned revisions, so nothing is downloaded at runtime and no network volume is needed.
   - `parakeet-tdt-0.6b-v2`: English, the default.
   - `parakeet-tdt-0.6b-v3`: 25 European languages.
-- **Long audio:** Silero VAD splits speech into segments of at most 20 s that never overlap. GPU memory stays flat
-  whether a file lasts 10 s or 3 h, and no word is duplicated or dropped at a segment edge.
+- **Long audio:** Silero VAD splits speech into segments of at most 20 s (onnx-asr's own segmentation with its
+  default options). GPU memory stays flat whether a file lasts 10 s or 3 h. Segments are cut in the pauses, so words
+  are not split. There is one exception: when speech runs past 20 s with no 100 ms pause, VAD cuts it at 20 s and pads
+  both pieces by 30 ms. That cut can land inside a word, which is then cut short or appears twice at the join.
 - **Input:** any audio or video container ffmpeg reads (wav, mp3, m4a, aac, ogg, opus, flac, webm, mp4, mov, mkv and others),
   given as an https URL (for example a presigned S3 or R2 GET URL) or as base64.
 - **Timings** come back with each job (download, decode, transcribe, realtime factor), so you can measure cost.
@@ -25,7 +27,7 @@ Used by Dijmo.
   "input": {
     "audio_url": "https://bucket.example.com/clip.m4a?X-Amz-Signature=...",
     "model": "parakeet-tdt-0.6b-v2",
-    "language": "en",
+    "source_id": "clip-42",
     "word_timestamps": true
   }
 }
@@ -37,7 +39,8 @@ Used by Dijmo.
 | `audio_base64` | string | – | The file itself, base64 or a `data:` URL. Small files only: see the limits below. |
 | `model` | string | `parakeet-tdt-0.6b-v2` | or `parakeet-tdt-0.6b-v3`. The onnx-asr names (`nemo-parakeet-tdt-0.6b-v2`) also work. |
 | `language` | string | `en` for v2, `null` for v3 | Only a label echoed in the output. Neither model takes a language hint. |
-| `word_timestamps` | bool | `true` | Set it to `false` to get only `text` and `vad`. |
+| `word_timestamps` | bool | `true` | Set it to `false` to get only `text` and `vad`. `timestamps` is accepted as an alias. |
+| `source_id` | string | `"audio"` | Your own id for the audio (1-200 characters), echoed back so you can match the result to its file. |
 
 Give exactly one of `audio_url` or `audio_base64`. The worker rejects unknown keys.
 
@@ -45,7 +48,8 @@ Give exactly one of `audio_url` or `audio_base64`. The worker rejects unknown ke
 
 ```json
 {
-  "model": "parakeet-tdt-0.6b-v2",
+  "source_id": "clip-42",
+  "model": "nemo-parakeet-tdt-0.6b-v2",
   "model_revision": "d42ebff74ad2e495ee3b64dabafa5950b30307d0",
   "language": "en",
   "duration_s": 10.003,
@@ -56,20 +60,22 @@ Give exactly one of `audio_url` or `audio_base64`. The worker rejects unknown ke
     {"text": "score", "start_s": 0.818, "end_s": 1.138}
   ],
   "provider": "CUDAExecutionProvider",
-  "timings": {
-    "download_s": 0.21, "decode_s": 0.05, "transcribe_s": 0.18, "model_load_s": 0.0, "total_s": 0.45,
-    "realtime_factor": 55.6, "cold_start": false, "worker_startup_s": 0.0
-  }
+  "timing_s": {"download": 0.21, "decode": 0.05, "transcribe": 0.18, "model_load": 0.0, "worker_startup": 0.0, "total": 0.45},
+  "realtime_factor": 55.6,
+  "cold_start": false
 }
 ```
 
 - `words` gives `start_s` and `end_s` in seconds from the start of the file. The punctuation and capitals the model
   writes stay attached to the word. A word ends where the next one starts. The last word of a speech segment ends at most 1 s
   after it starts.
-- `vad` lists the speech segments the transcription ran on, as `[start_s, end_s]`.
-- `timings.realtime_factor` is audio seconds per second of transcription; higher is faster.
-- `timings.model_load_s` is the time to load the model when this job was the one that loaded it.
-  `worker_startup_s` is the worker's own start-up, reported on its first job (`cold_start: true`).
+- `vad` lists the voice-activity segments the transcription ran on, as `[start_s, end_s]`.
+- `model` is the onnx-asr model name. `source_id`, `model`, `words` and `vad` form a transcript record you can store as it is.
+- `timing_s` is in seconds. `realtime_factor` is audio seconds per second of transcription; higher is faster.
+- `timing_s.model_load` is the time to load the model when this job was the one that loaded it.
+  `worker_startup` is the worker's own start-up, reported on its first job (`cold_start: true`).
+- There is no long-audio mode. Every request goes through the same path whatever its length, and the only state a
+  request leaves behind is the model it loaded, so one long file never changes how later requests are handled.
 
 ### Errors
 
@@ -125,13 +131,13 @@ Create the endpoint in **Serverless → New Endpoint → Import from Docker Regi
 | setting | value |
 |---|---|
 | Container image | `ghcr.io/inventionsbyhamid/parakeet-runpod-worker:sha-<commit>` |
-| GPU | 16 GB or 24 GB tier (A4000/A4500/RTX 4000, or L4/A5000/3090). One model needs about 3-4 GB of VRAM. |
-| Allowed CUDA versions | 12.x and newer. The image carries CUDA 12 user-space libraries and needs a 525+ driver. |
+| GPU | 16 GB or 24 GB tier (A4000/A4500/RTX 4000, or L4/A5000/3090). An fp32 model's weights are 2.5 GB; an estimated 3-4 GB of VRAM per loaded model, not yet measured. |
+| Allowed CUDA versions | 12.8 and newer. The image carries the CUDA 12.9 runtime and cuDNN 9.29 from pip; minor-version compatibility would run on older 12.x drivers, but 12.8+ avoids the edge cases. |
 | Container disk | 20 GB (the image is about 9 GB, plus room for a downloaded file and its wav) |
 | Max workers | 1-2 to start |
 | Active (min) workers | 0 |
-| Idle timeout | 5-15 s. Idle time is billed, so short is cheaper; longer keeps a warm worker for bursts. |
-| Execution timeout | 1800 s (a 3 h file is expected to need well under that; adjust after measuring) |
+| Idle timeout | 5 s or less. Idle time is billed, and workers have been seen to stay "running" for another 60-90 s after a job anyway. |
+| Execution timeout | 1800 s. An estimate: a 3 h file has not been timed on a GPU yet, so adjust after the first long job. |
 | FlashBoot | on |
 | Environment | none required; see the table below |
 
@@ -164,12 +170,12 @@ cost per job ≈ executionTime_s × price_per_s
              + (cold start s + idle timeout s) × price_per_s   ← paid once per worker start, shared by the jobs it serves
 ```
 
-`executionTime` (in ms) is in every `/status` response, and the job's own `timings` split it into download, decode and
+`executionTime` (in ms) is in every `/status` response, and the job's own `timing_s` splits it into download, decode and
 transcribe. For example, at $0.00032/s, a job that runs for 40 s costs about $0.0128.
 
-RunPod's listed serverless prices in December 2026 were $0.00016/s for 16 GB (A4000, A4500, RTX 4000), $0.00019/s for 24 GB
-(L4, A5000, 3090) and $0.00031/s for 24 GB PRO (4090). Parakeet 0.6B fits easily on the cheapest tier. Check the console
-for current prices, then measure `realtime_factor` on each tier you consider: a faster GPU is cheaper only if it is
+As an illustration, RunPod's endpoint-configuration docs listed $0.00016/s for 16 GB and $0.00019/s for 24 GB in December
+2026, but its pricing page and console show other figures. Use the per-second price the console shows for your tier.
+Parakeet 0.6B fits on the smallest tier. Measure `realtime_factor` on each tier you consider: a faster GPU is cheaper only if it is
 faster by more than its price ratio.
 
 ## Local test
